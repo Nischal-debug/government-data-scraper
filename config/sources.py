@@ -1,0 +1,25 @@
+"""Source registry: the list of websites we collect information from."""
+
+SOURCES = [
+    {
+        "name": "KMC",
+        "organisation_type": "municipality",
+        "country": "Nepal",
+        "seed_urls": ["https://kathmandu.gov.np/en/notices"],
+        "collection_mode": "listing",
+        "enabled": True,
+    },
+    {
+        "name": "LMC",
+        "organisation_type": "municipality",
+        "country": "Nepal",
+        "seed_urls": ["https://lmc.gov.np/en/category/सूचना-तथा-समाचार/"],
+        "collection_mode": "listing",
+        "enabled": True,
+    },
+]
+
+
+def get_enabled_sources():
+    """Return only the sources that are switched on."""
+    return [source for source in SOURCES if source["enabled"]]
