@@ -12,7 +12,13 @@ import pymupdf
 import requests
 from requests.utils import requote_uri
 
-from core.http_client import DEFAULT_HEADERS, DEFAULT_TIMEOUT
+from core.http_client import (
+    DEFAULT_HEADERS,
+    DEFAULT_TIMEOUT,
+    MAX_ATTEMPTS,
+    RETRY_DELAY_SECONDS,
+    RETRY_STATUS_CODES,
+)
 
 DOWNLOAD_DIR = Path("downloads")
 DELAY_SECONDS = 1  # pause before each download
@@ -63,21 +69,41 @@ def detect_file_type(content):
 
 
 def download_file(url):
-    """Return the raw bytes of a file. Raise an error if it cannot be used."""
+    """Return the raw bytes of a file. Raise an error if it cannot be used.
+
+    Temporary failures are retried. The last error is raised if all fail.
+    """
     # Same identity and timeouts as page requests, but accept any file type
     headers = {**DEFAULT_HEADERS, "Accept": "*/*"}
 
-    with requests.get(
-        url, headers=headers, timeout=DEFAULT_TIMEOUT, stream=True
-    ) as response:
-        response.raise_for_status()
-        content = bytearray()
+    for attempt_number in range(1, MAX_ATTEMPTS + 1):
+        try:
+            with requests.get(
+                url, headers=headers, timeout=DEFAULT_TIMEOUT, stream=True
+            ) as response:
+                response.raise_for_status()
+                content = bytearray()  # a fresh buffer for every attempt
 
-        for chunk in response.iter_content(chunk_size=65536):
-            content.extend(chunk)
+                for chunk in response.iter_content(chunk_size=65536):
+                    content.extend(chunk)
 
-            if len(content) > MAX_FILE_BYTES:
-                raise ValueError("File is larger than the size limit")
+                    if len(content) > MAX_FILE_BYTES:
+                        raise ValueError("File is larger than the size limit")
+
+            break  # the whole file arrived
+        except requests.exceptions.HTTPError as error:
+            status = error.response.status_code
+            if status not in RETRY_STATUS_CODES or attempt_number == MAX_ATTEMPTS:
+                raise
+        except (
+            requests.exceptions.Timeout,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,  # connection broke mid-reply
+        ):
+            if attempt_number == MAX_ATTEMPTS:
+                raise
+
+        time.sleep(RETRY_DELAY_SECONDS * attempt_number)
 
     if not content:
         raise ValueError("Response was empty")
@@ -94,16 +120,18 @@ def is_readable_word(word):
         return True
 
     if any("\u0900" <= character <= "\u097f" for character in word):
-        # A Nepali word cannot begin with a vowel sign or other mark
-        if unicodedata.category(word[0]).startswith("M"):
-            return False
-
-        if BAD_SEQUENCE.search(word):
-            return False
+        # Judge the pieces between internal punctuation, as in "नं.५"
+        parts = [part for part in re.split(r"[.,:()]+", word) if part]
 
         return all(
-            "\u0900" <= character <= "\u097f" or character in "\u200c\u200d-/"
-            for character in word
+            # A Nepali word cannot begin with a vowel sign or other mark
+            not unicodedata.category(part[0]).startswith("M")
+            and not BAD_SEQUENCE.search(part)
+            and all(
+                "\u0900" <= character <= "\u097f" or character in "\u200c\u200d-/"
+                for character in part
+            )
+            for part in parts
         )
 
     if not ENGLISH.fullmatch(word):

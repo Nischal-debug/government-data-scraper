@@ -1,7 +1,48 @@
 """Entry point of the government data scraper."""
 
+import json
+from pathlib import Path
+
 from capture_notice import collect_notice_pages, collect_notices
 from core.extraction_engine import attach_documents
+
+OUTPUT_FILE = Path("notices.json")
+NOTICE_KEYS = (
+    "source_name", "title", "published_date", "publisher", "author",
+    "notice_url", "final_url", "status", "text", "error",
+)
+PAGE_KEYS = ("page_number", "text", "requires_ocr", "ocr_reason")
+
+
+def to_output(page):
+    """Return the saved form of one notice. The input is not changed."""
+    output = {key: page[key] for key in NOTICE_KEYS}
+    output["attachments"] = [
+        {
+            "source_url": url,  # as listed for this notice
+            "file_type": document["file_type"],
+            "file_path": document["file_path"],
+            "success": document["success"],
+            "requires_ocr": document["requires_ocr"],
+            "error": document["error"],
+            "pages": [{key: p[key] for key in PAGE_KEYS} for p in document["pages"]],
+        }
+        # strict: fail loudly rather than silently drop an attachment
+        for url, document in zip(
+            page["attachment_urls"], page["documents"], strict=True
+        )
+    ]
+    return output
+
+
+def save_notices(pages):
+    """Write all notices to OUTPUT_FILE as readable UTF-8 JSON."""
+    notices = [to_output(page) for page in pages]
+    OUTPUT_FILE.write_text(
+        # default=str covers a date object returned by the parser
+        json.dumps(notices, ensure_ascii=False, indent=2, default=str),
+        encoding="utf-8",
+    )
 
 
 def main():
@@ -13,6 +54,7 @@ def main():
 
     pages = collect_notice_pages(listing_results)
     pages = attach_documents(pages)
+    save_notices(pages)  # before printing, so a console error cannot lose it
     attachments = {url for page in pages for url in page["attachment_urls"]}
 
     # Notices sharing a file share one result object, so count each only once
@@ -32,6 +74,7 @@ def main():
     print(f"  Processed successfully:       {len(succeeded)}")
     print(f"  Requiring OCR:                {sum(d['requires_ocr'] for d in succeeded)}")
     print(f"  Failed download/extraction:   {len(failed)}")
+    print(f"  Combined output:              {OUTPUT_FILE}")
 
     problems = [page for page in pages if page["error"]]
     if problems:

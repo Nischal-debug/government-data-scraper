@@ -15,6 +15,7 @@ from core.http_client import fetch_url
 
 MAX_PAGES = 1  # MVP rule: only the first listing page
 DELAY_SECONDS = 1  # pause before each notice request
+METADATA_FIELDS = ("title", "published_date", "publisher", "author")
 
 
 def collect_notices():
@@ -96,6 +97,9 @@ def _process_notice(page, settings, listing_files):
     parsed = parse_municipality_notice(
         html, response["final_url"], settings, listing_files
     )
+    for field in METADATA_FIELDS:
+        page[field] = parsed.get(field) or None
+
     page["attachment_urls"] = _unique_urls(parsed["attachment_urls"])
 
     selector = settings.get("content_selector")
@@ -128,6 +132,7 @@ def collect_notice_pages(listing_results):
             page = {
                 "source_name": result["source_name"],
                 "notice_url": notice_url,
+                **dict.fromkeys(METADATA_FIELDS),  # None until parsed
                 "final_url": None,
                 "content_type": None,
                 "status": "failed",  # "failed", "html" or "non_html"
