@@ -1,3 +1,4 @@
+import re
 from urllib.parse import parse_qsl, urldefrag, urlencode, urljoin, urlparse
 
 from bs4 import BeautifulSoup
@@ -22,6 +23,9 @@ AUTHOR_META = [
     'meta[name="author"]',
     'meta[name="dc.creator" i]',
 ]
+
+# On the KMC listing, each notice title is a link wrapping an <h2> heading
+DEFAULT_NOTICE_LINK_SELECTOR = "a[href]:has(h2)"
 
 # The attachment section confirmed on the KMC sample page
 PRIMARY_ATTACHMENT_SECTION = '[aria-label="Attachments"]'
@@ -56,23 +60,53 @@ def _get_first_meta_content(soup, selectors):
     return None
 
 
-def _get_title(soup):
-    """Return the title from meta tags, or else from a main heading."""
-    title = _get_first_meta_content(soup, TITLE_META)
+def _get_first_value(soup, selectors):
+    """Try selectors in order: read meta content, or else the tag's text."""
+    for selector in selectors:
+        tag = soup.select_one(selector)
 
-    if title:
-        return title
+        if tag is None:
+            continue
 
-    for selector in ["article h1", "main h1", "h1"]:
-        heading = soup.select_one(selector)
+        if tag.name == "meta":
+            value = tag.get("content", "").strip()
+        else:
+            value = tag.get_text(" ", strip=True)
 
-        if heading:
-            text = heading.get_text(" ", strip=True)
-
-            if text:
-                return text
+        if value:
+            return value
 
     return None
+
+
+def _to_web_url(page_url, value):
+    """Return an absolute http(s) URL, or None if the value is not one."""
+    value = value.strip()
+
+    # Skip empty values and in-page anchors
+    if not value or value.startswith("#"):
+        return None
+
+    absolute_url = urljoin(page_url, value)
+
+    # Skip non-web values such as mailto:, javascript: or data:
+    if not absolute_url.startswith(("http://", "https://")):
+        return None
+
+    return absolute_url
+
+
+def _get_title(soup, selectors=None, suffix=None):
+    """Return the title, using the configured selector order if given."""
+    default_selectors = TITLE_META + ["article h1", "main h1", "h1"]
+    title = _get_first_value(soup, selectors or default_selectors)
+
+    # Remove a trailing site name such as " - <site name>"
+    if title and suffix:
+        pattern = r"\s*[-–—|]\s*" + re.escape(suffix) + r"\s*$"
+        title = re.sub(pattern, "", title) or title
+
+    return title
 
 
 def _get_published_date(soup):
@@ -90,8 +124,17 @@ def _get_published_date(soup):
     return None
 
 
-def _find_attachment_links(soup):
-    """Return the link tags found inside attachment or download sections."""
+def _find_attachment_links(soup, section_selector=None):
+    """Return the tags that point to files in attachment sections."""
+    # A configured section may hold links, images or both
+    if section_selector:
+        tags = []
+
+        for section in soup.select(section_selector):
+            tags.extend(section.select("a[href], img[src]"))
+
+        return tags
+
     if soup.select_one(PRIMARY_ATTACHMENT_SECTION):
         return soup.select(f"{PRIMARY_ATTACHMENT_SECTION} a[href]")
 
@@ -107,39 +150,45 @@ def _find_attachment_links(soup):
     return links
 
 
-def _get_attachment_urls(soup, page_url):
+def _get_attachment_urls(soup, page_url, section_selector=None):
     """Return absolute attachment URLs without duplicates."""
     attachment_urls = []
 
-    for link in _find_attachment_links(soup):
-        href = link["href"].strip()
+    for tag in _find_attachment_links(soup, section_selector):
+        value = tag.get("src", "") if tag.name == "img" else tag.get("href", "")
+        absolute_url = _to_web_url(page_url, value)
 
-        # Skip empty links and in-page anchors
-        if not href or href.startswith("#"):
-            continue
-
-        absolute_url = urljoin(page_url, href)
-
-        # Skip non-web links such as mailto: or javascript:
-        if not absolute_url.startswith(("http://", "https://")):
-            continue
-
-        if absolute_url not in attachment_urls:
+        if absolute_url and absolute_url not in attachment_urls:
             attachment_urls.append(absolute_url)
 
     return attachment_urls
 
 
-def parse_municipality_notice(notice_html, page_url):
+def parse_municipality_notice(
+    notice_html, page_url, settings=None, listing_attachment_urls=None
+):
     """Extract metadata and attachment URLs from a municipality notice page."""
+    settings = settings or {}
     soup = BeautifulSoup(notice_html, "html.parser")
 
+    attachment_urls = _get_attachment_urls(
+        soup, page_url, settings.get("attachment_section_selector")
+    )
+    # Add files seen on the listing row, then drop repeats, keeping order
+    attachment_urls = list(
+        dict.fromkeys(attachment_urls + list(listing_attachment_urls or []))
+    )
+
     return {
-        "title": _get_title(soup),
+        "title": _get_title(
+            soup,
+            settings.get("title_selectors"),
+            settings.get("title_suffix"),
+        ),
         "published_date": _get_published_date(soup),
         "publisher": _get_first_meta_content(soup, PUBLISHER_META),
         "author": _get_first_meta_content(soup, AUTHOR_META),
-        "attachment_urls": _get_attachment_urls(soup, page_url),
+        "attachment_urls": attachment_urls,
     }
 
 
@@ -148,29 +197,79 @@ def parse_kmc_notice(notice_html, page_url):
     return parse_municipality_notice(notice_html, page_url)
 
 
-def find_notice_urls(listing_html, page_url):
-    """Return notice page URLs from one KMC listing page."""
-    soup = BeautifulSoup(listing_html, "html.parser")
+def _to_notice_url(page_url, href, check_parent_path):
+    """Return a normalised notice URL, or None if it is not acceptable."""
     listing = urlparse(page_url)
-    listing_path = listing.path.rstrip("/")
-    notice_urls = []
+    absolute_url, _ = urldefrag(urljoin(page_url, href.strip()))
+    parsed = urlparse(absolute_url)
 
-    # On the KMC listing, each notice title is a link in an <h2> heading
-    for link in soup.select("a[href]:has(h2)"):
-        absolute_url, _ = urldefrag(urljoin(page_url, link["href"].strip()))
-        parsed = urlparse(absolute_url)
+    if parsed.scheme not in ("http", "https") or parsed.netloc != listing.netloc:
+        return None
+
+    # A KMC notice sits one level below the listing, e.g. /en/notices/<slug>
+    if check_parent_path:
         parent_path = parsed.path.rstrip("/").rpartition("/")[0]
 
-        # A notice sits one level below the listing, e.g. /en/notices/<slug>
-        if parsed.scheme not in ("http", "https"):
-            continue
-        if parsed.netloc != listing.netloc or parent_path != listing_path:
+        if parent_path != listing.path.rstrip("/"):
+            return None
+
+    return absolute_url
+
+
+def find_notice_urls(listing_html, page_url, settings=None):
+    """Return notice page URLs from one listing page."""
+    settings = settings or {}
+    soup = BeautifulSoup(listing_html, "html.parser")
+    selector = settings.get("notice_link_selector", DEFAULT_NOTICE_LINK_SELECTOR)
+    check_parent_path = settings.get("check_parent_path", True)
+    notice_urls = {}  # a dict keeps order and ignores repeats
+
+    for link in soup.select(selector):
+        url = _to_notice_url(page_url, link.get("href", ""), check_parent_path)
+
+        if url:
+            notice_urls[url] = None
+
+    return list(notice_urls)
+
+
+def _find_listing_attachments(listing_html, page_url, settings):
+    """Return {notice URL: [file URLs]} taken from the listing rows."""
+    row_selector = settings.get("listing_row_selector")
+    file_selector = settings.get("listing_attachment_selector")
+
+    if not row_selector or not file_selector:
+        return {}
+
+    soup = BeautifulSoup(listing_html, "html.parser")
+    link_selector = settings.get("notice_link_selector", DEFAULT_NOTICE_LINK_SELECTOR)
+    check_parent_path = settings.get("check_parent_path", True)
+    attachments = {}
+
+    for row in soup.select(row_selector):
+        link = row.select_one(link_selector)
+
+        if link is None:
             continue
 
-        if absolute_url not in notice_urls:
-            notice_urls.append(absolute_url)
+        notice_url = _to_notice_url(page_url, link.get("href", ""), check_parent_path)
 
-    return notice_urls
+        if not notice_url:
+            continue
+
+        files = attachments.get(notice_url, [])
+
+        for tag in row.select(file_selector):
+            value = tag.get("src", "") if tag.name == "img" else tag.get("href", "")
+            file_url = _to_web_url(page_url, value)
+
+            if file_url and file_url not in files:
+                files.append(file_url)
+
+        if files:
+            attachments[notice_url] = files
+
+    return attachments
 
 
 def build_page_url(seed_url, page_number):
@@ -185,9 +284,11 @@ def build_page_url(seed_url, page_number):
     return parsed._replace(query=urlencode(query)).geturl()
 
 
-def crawl_kmc_listing(seed_url, max_pages=1):
-    """Collect notice URLs from up to max_pages KMC listing pages."""
+def crawl_kmc_listing(seed_url, max_pages=1, settings=None):
+    """Collect notice URLs from up to max_pages listing pages."""
+    settings = settings or {}
     notice_urls = []
+    listing_attachments = {}
     pages_crawled = 0
     error = None
     failed_url = None
@@ -204,7 +305,9 @@ def crawl_kmc_listing(seed_url, max_pages=1):
             break
 
         pages_crawled += 1
-        found_urls = find_notice_urls(response["text"], response["final_url"])
+        found_urls = find_notice_urls(
+            response["text"], response["final_url"], settings
+        )
 
         if not found_urls:
             stop_reason = "no_notices_found"
@@ -225,6 +328,11 @@ def crawl_kmc_listing(seed_url, max_pages=1):
 
         # dict.fromkeys removes repeats while keeping the order
         notice_urls.extend(dict.fromkeys(new_urls))
+        listing_attachments.update(
+            _find_listing_attachments(
+                response["text"], response["final_url"], settings
+            )
+        )
 
     errors = []
 
@@ -233,6 +341,7 @@ def crawl_kmc_listing(seed_url, max_pages=1):
 
     return {
         "notice_urls": notice_urls,
+        "listing_attachments": listing_attachments,
         "error": error,
         "stop_reason": stop_reason,
         "pages_crawled": pages_crawled,
