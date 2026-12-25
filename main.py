@@ -11,7 +11,10 @@ NOTICE_KEYS = (
     "source_name", "title", "published_date", "publisher", "author",
     "notice_url", "final_url", "status", "text", "error",
 )
-PAGE_KEYS = ("page_number", "text", "requires_ocr", "ocr_reason")
+PAGE_KEYS = (
+    "page_number", "text", "requires_ocr", "ocr_reason", "readable_word_share",
+    "ocr_text", "ocr_engine", "ocr_error",
+)
 
 
 def to_output(page):

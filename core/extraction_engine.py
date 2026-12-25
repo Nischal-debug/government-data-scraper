@@ -1,6 +1,7 @@
-"""Download notice attachments and extract embedded PDF text."""
+"""Download notice attachments and extract their text, using OCR if needed."""
 
 import hashlib
+import io
 import json
 import re
 import sys
@@ -23,6 +24,10 @@ from core.http_client import (
 DOWNLOAD_DIR = Path("downloads")
 DELAY_SECONDS = 1  # pause before each download
 MAX_FILE_BYTES = 30 * 1024 * 1024
+
+OCR_ENGINE = "PaddleOCR 3.8.0"
+OCR_DPI = 300  # resolution of PDF pages rendered for OCR
+_ocr_model = None  # loaded on first use by ocr_image()
 
 # Text quality limits (starting values, adjust after testing more PDFs)
 MIN_PAGE_CHARACTERS = 20  # fewer visible characters than this is "nearly empty"
@@ -232,8 +237,61 @@ def assess_text(text, legacy_share=0):
     return None, share
 
 
+def ocr_image(image_bytes):
+    """Return the text recognised in one image, one segment per line.
+
+    All engine-specific code is here. Raise an error if OCR fails.
+    """
+    global _ocr_model
+
+    # Imported here so runs that need no OCR do not load these libraries
+    import numpy
+    from PIL import Image, ImageOps
+
+    if _ocr_model is None:
+        from paddleocr import PaddleOCR
+
+        _ocr_model = PaddleOCR(lang="ne", ocr_version="PP-OCRv5", device="cpu")
+
+    with Image.open(io.BytesIO(image_bytes)) as original:
+        image = ImageOps.exif_transpose(original).convert("RGBA")
+
+    # Transparent areas become white, so dark text stays visible
+    white = Image.new("RGBA", image.size, "white")
+    rgb = numpy.array(Image.alpha_composite(white, image).convert("RGB"))
+
+    # For arrays, PaddleOCR expects the channels in BGR order
+    results = _ocr_model.predict(input=numpy.ascontiguousarray(rgb[:, :, ::-1]))
+
+    return "\n".join(text for result in results for text in result["rec_texts"])
+
+
+def add_ocr(page_record, get_image_bytes):
+    """Run OCR for one page and store the outcome. Never raise for a failure."""
+    page_record["ocr_engine"] = OCR_ENGINE
+
+    try:
+        page_record["ocr_text"] = ocr_image(get_image_bytes())
+    except Exception as error:  # one bad page must not stop the others
+        page_record["ocr_error"] = f"{type(error).__name__}: {error}"
+
+
+def new_page(number, text, reason, share):
+    """Return a page record, so PDF and image pages have the same keys."""
+    return {
+        "page_number": number,
+        "text": text,
+        "requires_ocr": reason is not None,
+        "ocr_reason": reason,
+        "readable_word_share": share,
+        "ocr_text": None,
+        "ocr_engine": None,
+        "ocr_error": None,
+    }
+
+
 def extract_pdf_pages(content):
-    """Return the embedded text of each PDF page, unchanged."""
+    """Return each PDF page's embedded text, plus OCR text where needed."""
     pages = []
 
     with pymupdf.open(stream=content, filetype="pdf") as document:
@@ -243,13 +301,15 @@ def extract_pdf_pages(content):
         for number, page in enumerate(document, start=1):
             text = page.get_text("text")
             reason, share = assess_text(text, legacy_font_share(page))
-            pages.append({
-                "page_number": number,
-                "text": text,
-                "requires_ocr": reason is not None,
-                "ocr_reason": reason,
-                "readable_word_share": share,
-            })
+            record = new_page(number, text, reason, share)
+
+            if record["requires_ocr"]:
+                add_ocr(
+                    record,
+                    lambda: page.get_pixmap(dpi=OCR_DPI).tobytes("png"),
+                )
+
+            pages.append(record)
 
     return pages
 
@@ -269,7 +329,7 @@ def new_result(source):
 
 
 def extract_content(content, result):
-    """Fill in text and OCR decisions for a PDF or image."""
+    """Fill in text and OCR results for a PDF or image."""
     file_type = detect_file_type(content)
 
     if file_type is None:
@@ -279,6 +339,10 @@ def extract_content(content, result):
     result["file_type"] = file_type
 
     if file_type != "pdf":
+        # An image is a single page with no embedded text
+        record = new_page(1, "", "image file", None)
+        add_ocr(record, lambda: content)
+        result["pages"] = [record]
         result["requires_ocr"] = True
         result["success"] = True
         return
