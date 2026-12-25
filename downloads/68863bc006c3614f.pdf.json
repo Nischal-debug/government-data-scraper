@@ -1,0 +1,18 @@
+{
+  "source_url": "https://lmc.gov.np/wp-content/uploads/2026/10/latestnotice.pdf",
+  "success": true,
+  "file_type": "pdf",
+  "file_path": "downloads\\68863bc006c3614f.pdf",
+  "pages": [
+    {
+      "page_number": 1,
+      "text": "",
+      "requires_ocr": true,
+      "ocr_reason": "empty or nearly empty",
+      "readable_word_share": null
+    }
+  ],
+  "requires_ocr": true,
+  "error": null,
+  "record_error": null
+}

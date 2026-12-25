@@ -8,6 +8,10 @@ SOURCES = [
         "seed_urls": ["https://kathmandu.gov.np/en/notices"],
         "collection_mode": "listing",
         "enabled": True,
+        "adapter": {
+            # CSS selector of the element holding the notice body text
+            "content_selector": "div.prose.prose-sm.max-w-none",
+        },
     },
     {
         "name": "LMC",
@@ -18,6 +22,10 @@ SOURCES = [
         "enabled": True,
         # Optional website settings. A source without them uses KMC behaviour.
         "adapter": {
+            # Only the first N notice rows of the listing table are collected
+            "max_notice_rows": 20,
+            # Not confirmed yet. Set it after inspecting a real LMC notice page.
+            "content_selector": None,
             "notice_link_selector": "a.ninja_table_permalink",
             "check_parent_path": False,
             "title_selectors": ['meta[property="og:title"]'],

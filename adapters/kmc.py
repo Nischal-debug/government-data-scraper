@@ -216,6 +216,38 @@ def _to_notice_url(page_url, href, check_parent_path):
     return absolute_url
 
 
+def _get_limited_rows(soup, page_url, settings):
+    """Return the first N notice rows of the notice table.
+
+    N is settings["max_notice_rows"]. The notice table is the table with the
+    most notice links. Header rows and rows without a notice link are skipped.
+    """
+    link_selector = settings.get("notice_link_selector", DEFAULT_NOTICE_LINK_SELECTOR)
+    check_parent_path = settings.get("check_parent_path", True)
+    tables = soup.find_all("table")
+
+    if not tables:
+        return []
+
+    table = max(tables, key=lambda item: len(item.select(link_selector)))
+    notice_rows = []
+
+    for row in table.find_all("tr"):
+        if len(notice_rows) >= settings["max_notice_rows"]:
+            break
+
+        # A header row is inside <thead> or has no <td> cells
+        if row.find_parent("thead") or not row.find("td"):
+            continue
+
+        link = row.select_one(link_selector)
+
+        if link and _to_notice_url(page_url, link.get("href", ""), check_parent_path):
+            notice_rows.append(row)
+
+    return notice_rows
+
+
 def find_notice_urls(listing_html, page_url, settings=None):
     """Return notice page URLs from one listing page."""
     settings = settings or {}
@@ -224,7 +256,14 @@ def find_notice_urls(listing_html, page_url, settings=None):
     check_parent_path = settings.get("check_parent_path", True)
     notice_urls = {}  # a dict keeps order and ignores repeats
 
-    for link in soup.select(selector):
+    if settings.get("max_notice_rows"):
+        # One link per row, taken only from the limited rows
+        rows = _get_limited_rows(soup, page_url, settings)
+        links = [row.select_one(selector) for row in rows]
+    else:
+        links = soup.select(selector)
+
+    for link in links:
         url = _to_notice_url(page_url, link.get("href", ""), check_parent_path)
 
         if url:
@@ -246,7 +285,12 @@ def _find_listing_attachments(listing_html, page_url, settings):
     check_parent_path = settings.get("check_parent_path", True)
     attachments = {}
 
-    for row in soup.select(row_selector):
+    if settings.get("max_notice_rows"):
+        rows = _get_limited_rows(soup, page_url, settings)
+    else:
+        rows = soup.select(row_selector)
+
+    for row in rows:
         link = row.select_one(link_selector)
 
         if link is None:

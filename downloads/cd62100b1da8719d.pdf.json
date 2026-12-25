@@ -1,0 +1,25 @@
+{
+  "source_url": "https://files.kathmandu.gov.np/uploads/medias/2026/12/492db5c6df034864bd58c59bfdecab2d.pdf",
+  "success": true,
+  "file_type": "pdf",
+  "file_path": "downloads\\cd62100b1da8719d.pdf",
+  "pages": [
+    {
+      "page_number": 1,
+      "text": "",
+      "requires_ocr": true,
+      "ocr_reason": "empty or nearly empty",
+      "readable_word_share": null
+    },
+    {
+      "page_number": 2,
+      "text": "",
+      "requires_ocr": true,
+      "ocr_reason": "empty or nearly empty",
+      "readable_word_share": null
+    }
+  ],
+  "requires_ocr": true,
+  "error": null,
+  "record_error": null
+}

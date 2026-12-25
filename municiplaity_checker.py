@@ -13,9 +13,9 @@ from core.http_client import fetch_url
 # CHANGE ONLY THIS URL
 # ============================================================
 
-URL = "https://bhaktapurmun.gov.np/category/news-notice/"
+URL = "https://budhanilkanthamun.gov.np/category/news-notice/"
 
-MAX_NOTICE_PAGES = 5
+MAX_NOTICE_PAGES = 1
 
 # A candidate must extract titles and dates from at least
 # this proportion of inspected notice pages.
